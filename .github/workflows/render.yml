@@ -1,0 +1,58 @@
+name: Render 3D Kaz video
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install studio deps
+        working-directory: studio
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Render chunk ${{ matrix.chunk }}
+        run: node studio/render-chunk.js project --chunk ${{ matrix.chunk }} --chunks 20 --size 1080x1920 --out chunk-${{ matrix.chunk }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: chunk-${{ matrix.chunk }}.mp4
+          retention-days: 1
+
+  merge:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Concatenate and mux
+        run: |
+          ls chunk-*.mp4 | sort -V > list.txt
+          sed -i "s/^/file '/; s/$/'/" list.txt
+          ffmpeg -y -v error -f concat -safe 0 -i list.txt -c copy silent.mp4
+          ffmpeg -y -v error -i silent.mp4 -i project/voice.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest moon-arms-length.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: moon-arms-length.mp4
+          retention-days: 7
